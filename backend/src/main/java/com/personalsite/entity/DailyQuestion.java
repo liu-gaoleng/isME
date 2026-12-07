@@ -4,7 +4,7 @@ import jakarta.persistence.*;
 import lombok.Data;
 
 /**
- * 每日一问题库中的一题。order_index 用于按日期确定性轮换。
+ * 每日一问题库中的一题。归档旧题仍保留供历史回答回显。
  */
 @Data
 @Entity
@@ -19,4 +19,7 @@ public class DailyQuestion {
 
     @Column(name = "order_index", nullable = false)
     private Integer orderIndex;
+
+    @Column(name = "active", nullable = false)
+    private boolean active = true;
 }

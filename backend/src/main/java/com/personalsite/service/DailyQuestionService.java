@@ -3,62 +3,91 @@ package com.personalsite.service;
 import com.personalsite.dto.DailyQuestionTodayDTO;
 import com.personalsite.dto.QuestionAnswerDTO;
 import com.personalsite.entity.DailyQuestion;
+import com.personalsite.entity.DailyQuestionAssignment;
 import com.personalsite.entity.QuestionAnswer;
 import com.personalsite.exception.BusinessException;
 import com.personalsite.repository.DailyQuestionRepository;
+import com.personalsite.repository.DailyQuestionAssignmentRepository;
 import com.personalsite.repository.QuestionAnswerRepository;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDate;
+import java.time.Clock;
+import java.time.ZoneId;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
 @Service
-@RequiredArgsConstructor
 public class DailyQuestionService {
     private final DailyQuestionRepository dailyQuestionRepository;
     private final QuestionAnswerRepository questionAnswerRepository;
+    private final DailyQuestionAssignmentRepository assignmentRepository;
+    private final Clock clock;
 
-    /** 今日题目 + 是否已答 + 已有回答。已答时以回答记录的题目为准（题库扩充/重置后不回跳） */
+    @Autowired
+    public DailyQuestionService(DailyQuestionRepository questions, QuestionAnswerRepository answers,
+                                DailyQuestionAssignmentRepository assignments) {
+        this(questions, answers, assignments, Clock.system(ZoneId.of("Asia/Shanghai")));
+    }
+
+    DailyQuestionService(DailyQuestionRepository questions, QuestionAnswerRepository answers,
+                         DailyQuestionAssignmentRepository assignments, Clock clock) {
+        this.dailyQuestionRepository = questions;
+        this.questionAnswerRepository = answers;
+        this.assignmentRepository = assignments;
+        this.clock = clock;
+    }
+
+    /** 首次展示就落库，刷新和题库扩充不会改变当天题目。日期固定按北京时间。 */
+    @Transactional
     public DailyQuestionTodayDTO getToday() {
-        LocalDate today = LocalDate.now();
-        DailyQuestion question = questionAnswerRepository.findByAnsweredOn(today)
-                .flatMap(a -> dailyQuestionRepository.findById(a.getQuestionId()))
-                .orElseGet(() -> pickQuestionFor(today));
+        LocalDate today = LocalDate.now(clock);
+        List<DailyQuestion> all = dailyQuestionRepository.findAllForAssignment();
+        QuestionAnswer answer = questionAnswerRepository.findByAnsweredOn(today).orElse(null);
+        return view(today, assignedQuestion(today, all, answer), answer);
+    }
 
+    private DailyQuestionTodayDTO view(LocalDate today, DailyQuestion question, QuestionAnswer answer) {
         DailyQuestionTodayDTO dto = new DailyQuestionTodayDTO();
         dto.setQuestionId(question.getId());
         dto.setText(question.getText());
         dto.setDate(today);
 
-        questionAnswerRepository.findByAnsweredOn(today).ifPresent(a -> {
+        if (answer != null) {
             dto.setAnswered(true);
-            dto.setAnswer(a.getAnswerText());
-        });
+            dto.setAnswer(answer.getAnswerText());
+        }
         return dto;
     }
 
-    /** 提交 / 修改今日回答（每天一条，upsert）。题目以今日首次作答时锁定的为准 */
+    /** 提交必须对应浏览器实际展示的题目和日期，防止跨日或旧页面答错题。 */
     @Transactional
-    public DailyQuestionTodayDTO answerToday(String answerText) {
+    public DailyQuestionTodayDTO answerToday(String answerText, Long questionId, LocalDate shownOn) {
         if (answerText == null || answerText.isBlank()) {
             throw new BusinessException("回答不能为空");
         }
-        LocalDate today = LocalDate.now();
-
-        QuestionAnswer answer = questionAnswerRepository.findByAnsweredOn(today)
-                .orElseGet(() -> {
-                    QuestionAnswer a = new QuestionAnswer();
-                    a.setAnsweredOn(today);
-                    a.setQuestionId(pickQuestionFor(today).getId());
-                    return a;
-                });
+        LocalDate today = LocalDate.now(clock);
+        if (!today.equals(shownOn) || questionId == null) {
+            throw new BusinessException("题目日期已变化或页面版本过旧，请先复制保存草稿，再刷新页面作答");
+        }
+        List<DailyQuestion> all = dailyQuestionRepository.findAllForAssignment();
+        QuestionAnswer answer = questionAnswerRepository.findByAnsweredOn(today).orElse(null);
+        DailyQuestion question = assignedQuestion(today, all, answer);
+        if (!question.getId().equals(questionId)) {
+            throw new BusinessException("当前题目与页面不一致，请先复制保存草稿，再刷新页面作答");
+        }
+        if (answer == null) {
+            answer = new QuestionAnswer();
+            answer.setAnsweredOn(today);
+            answer.setQuestionId(questionId);
+        }
         answer.setAnswerText(answerText.trim());
         questionAnswerRepository.save(answer);
 
-        return getToday();
+        return view(today, question, answer);
     }
 
     /** 历史问答时间线（按日期倒序），回显当时的题目文本 */
@@ -77,23 +106,38 @@ public class DailyQuestionService {
                 .collect(Collectors.toList());
     }
 
-    /**
-     * 选题：优先从未答过的题里按日期确定性抽取（index = epochDay % 未答题数），
-     * 全部答过一轮后回到全题库轮换。这样题库扩充后不会短期重复旧题。
-     */
-    private DailyQuestion pickQuestionFor(LocalDate date) {
-        List<DailyQuestion> all = dailyQuestionRepository.findAllByOrderByOrderIndexAsc();
-        if (all.isEmpty()) {
-            throw new BusinessException("题库为空");
+    private DailyQuestion assignedQuestion(LocalDate date, List<DailyQuestion> all, QuestionAnswer answer) {
+        // 已答题永远保留原绑定，即使原题已被归档。
+        if (answer != null) {
+            return requireQuestion(all, answer.getQuestionId());
         }
-        List<Long> answeredIds = questionAnswerRepository.findAllQuestionIds();
+        var assignment = assignmentRepository.findById(date);
+        if (assignment.isPresent()) {
+            return requireQuestion(all, assignment.get().getQuestionId());
+        }
+        var usedIds = new HashSet<>(assignmentRepository.findShownQuestionIds());
+        usedIds.addAll(questionAnswerRepository.findAllQuestionIds());
+        // 也排除完全相同的题干，防止新增题使用不同 ID 复制旧题。
+        var usedTexts = all.stream().filter(q -> usedIds.contains(q.getId()))
+                .map(q -> q.getText().strip()).collect(Collectors.toSet());
         List<DailyQuestion> pool = all.stream()
-                .filter(q -> !answeredIds.contains(q.getId()))
+                .filter(DailyQuestion::isActive)
+                .filter(q -> !usedIds.contains(q.getId()) && !usedTexts.contains(q.getText().strip()))
                 .collect(Collectors.toList());
         if (pool.isEmpty()) {
-            pool = all; // 一轮答完，重置回全题库
+            throw new BusinessException("新题已全部展示，题库待补充；不会自动重复旧题");
         }
         int index = (int) Math.floorMod(date.toEpochDay(), pool.size());
-        return pool.get(index);
+        DailyQuestion question = pool.get(index);
+        DailyQuestionAssignment selected = new DailyQuestionAssignment();
+        selected.setShownOn(date);
+        selected.setQuestionId(question.getId());
+        assignmentRepository.saveAndFlush(selected);
+        return question;
+    }
+
+    private DailyQuestion requireQuestion(List<DailyQuestion> all, Long id) {
+        return all.stream().filter(q -> q.getId().equals(id)).findFirst()
+                .orElseThrow(() -> new BusinessException("当天题目不存在，请联系管理员"));
     }
 }

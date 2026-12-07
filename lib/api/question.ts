@@ -24,6 +24,6 @@ export const questionService = {
   getAnswers: (): Promise<QuestionAnswerItem[]> =>
     get(`${API_ENDPOINTS.dailyQuestion}/answers`),
 
-  answerToday: (answerText: string): Promise<DailyQuestionToday> =>
-    post(`${API_ENDPOINTS.dailyQuestion}/today/answer`, { answerText }),
+  answerToday: (answerText: string, questionId: number, date: string): Promise<DailyQuestionToday> =>
+    post(`${API_ENDPOINTS.dailyQuestion}/today/answer`, { answerText, questionId, date }),
 };

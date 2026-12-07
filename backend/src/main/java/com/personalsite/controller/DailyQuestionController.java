@@ -29,6 +29,7 @@ public class DailyQuestionController {
 
     @PostMapping("/today/answer")
     public ApiResponse<DailyQuestionTodayDTO> answerToday(@RequestBody QuestionAnswerDTO dto) {
-        return ApiResponse.success("已保存今日回答", dailyQuestionService.answerToday(dto.getAnswerText()));
+        return ApiResponse.success("已保存今日回答",
+                dailyQuestionService.answerToday(dto.getAnswerText(), dto.getQuestionId(), dto.getDate()));
     }
 }

@@ -25,16 +25,26 @@ export default function DailyQuestionPage() {
 
   const load = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
-      const [t, h] = await Promise.all([
+      const [t, h] = await Promise.allSettled([
         questionService.getToday(),
         questionService.getAnswers(),
       ]);
-      setToday(t);
-      setHistory(h);
-      setDraft(t.answer ?? '');
-    } catch {
-      setError('加载失败，请稍后再试。');
+      if (t.status === 'fulfilled') {
+        setToday(t.value);
+        setDraft(t.value.answer ?? '');
+      } else {
+        setToday(null);
+        setError(t.reason instanceof Error ? t.reason.message : '题目加载失败，请稍后再试。');
+      }
+      if (h.status === 'fulfilled') {
+        setHistory(h.value);
+      } else {
+        setError((previous) => previous ?? '历史问答加载失败，请稍后再试。');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '加载失败，请稍后再试。');
     } finally {
       setLoading(false);
     }
@@ -45,15 +55,15 @@ export default function DailyQuestionPage() {
   }, [load]);
 
   async function handleSave() {
-    if (!draft.trim()) return;
+    if (!draft.trim() || !today) return;
     setSaving(true);
     setError(null);
     try {
-      await questionService.answerToday(draft.trim());
+      await questionService.answerToday(draft.trim(), today.questionId, today.date);
       setEditing(false);
       await load();
-    } catch {
-      setError('保存失败，请确认已登录后重试。');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '保存失败，请确认已登录后重试。');
     } finally {
       setSaving(false);
     }
@@ -143,33 +153,35 @@ export default function DailyQuestionPage() {
                 {error && <p className="mt-4 text-sm text-red-400/80">{error}</p>}
               </div>
 
-              {/* 往期问答 */}
-              {pastHistory.length > 0 && (
-                <section className="mt-24">
-                  <h2 className="text-xs tracking-[0.35em] uppercase text-white/40 mb-10">
-                    往期
-                  </h2>
-                  <ul className="relative border-l border-white/15 pl-8 space-y-14">
-                    {pastHistory.map((item) => (
-                      <li key={item.date} className="relative">
-                        <span className="absolute -left-[37px] top-1.5 w-2.5 h-2.5 rounded-full bg-white/70" />
-                        <p className="text-xs tracking-[0.3em] uppercase text-white/40 mb-3 tabular-nums">
-                          {fmt(item.date)}
-                        </p>
-                        <h3 className="text-lg md:text-xl font-bold text-white/90 tracking-tight mb-3">
-                          {item.questionText}
-                        </h3>
-                        <p className="text-white/65 leading-[1.9] whitespace-pre-wrap">
-                          {item.answerText}
-                        </p>
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              )}
+
             </>
           ) : (
             <p className="text-white/45">{error ?? '暂无内容。'}</p>
+          )}
+
+          {/* 往期问答 */}
+          {!loading && pastHistory.length > 0 && (
+            <section className="mt-24">
+              <h2 className="text-xs tracking-[0.35em] uppercase text-white/40 mb-10">
+                往期
+              </h2>
+              <ul className="relative border-l border-white/15 pl-8 space-y-14">
+                {pastHistory.map((item) => (
+                  <li key={item.date} className="relative">
+                    <span className="absolute -left-[37px] top-1.5 w-2.5 h-2.5 rounded-full bg-white/70" />
+                    <p className="text-xs tracking-[0.3em] uppercase text-white/40 mb-3 tabular-nums">
+                      {fmt(item.date)}
+                    </p>
+                    <h3 className="text-lg md:text-xl font-bold text-white/90 tracking-tight mb-3">
+                      {item.questionText}
+                    </h3>
+                    <p className="text-white/65 leading-[1.9] whitespace-pre-wrap">
+                      {item.answerText}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            </section>
           )}
         </div>
       </main>

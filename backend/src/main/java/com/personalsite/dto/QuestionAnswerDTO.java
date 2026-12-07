@@ -10,6 +10,7 @@ import java.time.LocalDate;
 @Data
 public class QuestionAnswerDTO {
     private LocalDate date;
+    private Long questionId;
     private String questionText;
 
     @NotBlank(message = "回答不能为空")
